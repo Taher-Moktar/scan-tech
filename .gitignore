@@ -1,0 +1,20 @@
+# Poids des modèles (publiés dans les Releases GitHub)
+models/*.pt
+*.pt
+
+# Sorties d'entraînement et de détection
+runs/
+static/detections/
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.env
+
+# IDE / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

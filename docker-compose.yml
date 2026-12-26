@@ -1,0 +1,9 @@
+# Lancement : docker compose up --build
+# Prérequis : models/my_model.pt (onglet Releases)
+services:
+  app:
+    build: .
+    ports:
+      - "5000:5000"
+    volumes:
+      - ./models:/app/models:ro

@@ -1,5 +1,4 @@
 from flask import Flask, render_template, request, jsonify
-from flask_cors import CORS
 from ultralytics import YOLO
 import os
 import base64
@@ -8,18 +7,30 @@ import cv2
 import numpy as np
 from PIL import Image
 import json
-from datetime import datetime
+from html import escape
+from pathlib import Path
+
+BASE_DIR = Path(__file__).resolve().parent
+MODEL_PATH = Path(os.getenv("MODEL_PATH", BASE_DIR / "models" / "my_model.pt"))
 
 app = Flask(__name__)
-CORS(app)
+app.config["MAX_CONTENT_LENGTH"] = 10 * 1024 * 1024  # 10 Mo max par image
 
-# Charger le modèle personnalisé
-model_path = 'my_model.pt'
-model = YOLO(model_path)
+# modèle YOLO entraîné pendant le stage
+model = YOLO(str(MODEL_PATH))
 
-# Charger les caractéristiques depuis le fichier JSON
-with open('caracteristiques.json', 'r', encoding='utf-8') as f:
+# fiches des composants
+with open(BASE_DIR / "data" / "caracteristiques.json", "r", encoding="utf-8") as f:
     caracteristiques = json.load(f)
+
+
+def format_fiche(label: str) -> str:
+    """Fiche HTML d'un composant (texte échappé)."""
+    fiche = caracteristiques.get(label)
+    if not fiche:
+        return f"<strong>{escape(label)}</strong> : aucune documentation trouvée."
+    items = "".join(f"<li>{escape(c)}</li>" for c in fiche.get("caracteristiques", []))
+    return f"<strong>{escape(label)}</strong> : {escape(fiche.get('description', ''))}<ul>{items}</ul>"
 
 @app.route('/')
 def index():
@@ -33,7 +44,8 @@ def predict():
         image_bytes = base64.b64decode(image_data)
         image = Image.open(io.BytesIO(image_bytes)).convert("RGB")
 
-        image_np = np.array(image)
+        # PIL donne du RGB alors que YOLO attend du BGR
+        image_np = cv2.cvtColor(np.array(image), cv2.COLOR_RGB2BGR)
 
         # Appliquer le modèle YOLO
         results = model(image_np)
@@ -41,30 +53,29 @@ def predict():
 
         annotated_frame = result.plot()
 
-        # Générer le nom du fichier
-        filename = f"{datetime.now().strftime('%Y%m%d%H%M%S')}_detected.jpg"
-        output_path = os.path.join("static", "detections", filename)
-        os.makedirs(os.path.dirname(output_path), exist_ok=True)
-        cv2.imwrite(output_path, annotated_frame)
+        # on renvoie l'image en base64 au lieu de l'enregistrer
+        ok, buffer = cv2.imencode(".jpg", annotated_frame)
+        if not ok:
+            raise ValueError("Encodage de l'image impossible")
+        image_b64 = base64.b64encode(buffer).decode("ascii")
 
-        # Extraire les noms des objets détectés
-        labels = [model.names[int(cls)] for cls in result.boxes.cls]
-
-        documentation = []
-        for label in labels:
-            doc = caracteristiques.get(label)
-            if doc:
-                documentation.append(f"<strong>{label}</strong>: {doc}")
-            else:
-                documentation.append(f"<strong>{label}</strong>: Aucune documentation trouvée.")
+        # une fiche par composant détecté
+        labels = sorted({model.names[int(cls)] for cls in result.boxes.cls})
+        documentation = [format_fiche(label) for label in labels] or ["Aucun composant détecté."]
 
         return jsonify({
-            "image_path": f"/static/detections/{filename}",
+            "image_path": f"data:image/jpeg;base64,{image_b64}",
             "documentation": "<br>".join(documentation)
         })
 
-    except Exception as e:
-        return jsonify({"error": str(e)})
+    except Exception:
+        app.logger.exception("Erreur pendant la détection")
+        return jsonify({"error": "Image invalide ou erreur de détection"}), 400
+
 
 if __name__ == '__main__':
-    app.run(debug=True)
+    app.run(
+        debug=os.getenv("FLASK_DEBUG") == "1",
+        host=os.getenv("HOST", "127.0.0.1"),  # 0.0.0.0 dans Docker
+        port=int(os.getenv("PORT", "5000")),
+    )
